@@ -7,6 +7,8 @@ On Windows / macOS: uses pygame, which requires a sound device but no display.
 from __future__ import annotations
 
 import platform
+import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -15,31 +17,36 @@ from pathlib import Path
 
 
 def _play_linux_alsa(sound_path: Path, volume: float) -> int:
-    """Play audio via ALSA aplay – works headless on Raspberry Pi."""
-    # aplay does not support volume natively; use sox `play` if available,
-    # otherwise fall back to aplay at system volume.
-    try:
-        # Try sox `play` first (supports -v gain factor 0.0-1.0)
-        result = subprocess.run(
-            ["which", "play"], capture_output=True, text=True
+    """Play audio via ALSA/PulseAudio asynchronously – works headless on Raspberry Pi."""
+    if shutil.which("play"):
+        cmd = ["play", "-q", "-v", f"{volume:.4f}", str(sound_path)]
+    elif shutil.which("aplay"):
+        cmd = ["aplay", str(sound_path)]
+    elif shutil.which("paplay"):
+        cmd = ["paplay", str(sound_path)]
+    else:
+        print(
+            "No audio backend found (play/aplay/paplay). Install alsa-utils.",
+            file=sys.stderr,
         )
-        if result.returncode == 0:
-            subprocess.run(
-                ["play", "-q", "-v", str(volume), str(sound_path)],
-                check=False,
-            )
-        else:
-            # Fall back to plain aplay (ignores software volume, uses system volume)
-            subprocess.run(["aplay", "-q", str(sound_path)], check=False)
-    except FileNotFoundError:
-        # aplay not available – try paplay (PulseAudio)
-        try:
-            subprocess.run(["paplay", str(sound_path)], check=False)
-        except FileNotFoundError:
-            print("No audio backend found (aplay/paplay/play). Install alsa-utils.", file=sys.stderr)
-            return 1
+        return 1
+
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
+
+    def _terminate_child(_signum: int, _frame: object) -> None:
+        if proc.poll() is None:
+            proc.terminate()
+
+    signal.signal(signal.SIGTERM, _terminate_child)
+
+    # Give the backend a moment to fail immediately on missing/invalid audio device.
+    time.sleep(0.1)
+    early_exit = proc.poll()
+    if early_exit is not None and early_exit != 0:
+        return early_exit
+
     print("READY", flush=True)
-    return 0
+    return proc.wait()
 
 
 def _play_pygame(sound_path: Path, volume: float) -> int:
