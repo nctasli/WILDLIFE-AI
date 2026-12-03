@@ -17,6 +17,7 @@ const startButton = document.querySelector("#start-button");
 const stopButton = document.querySelector("#stop-button");
 const deterrenceButton = document.querySelector("#deterrence-button");
 const soundButton = document.querySelector("#sound-button");
+const clearHistoryButton = document.querySelector("#clear-history-button");
 
 function showMessage(message, isError = false) {
   actionMessage.textContent = message;
@@ -121,13 +122,21 @@ async function refreshEvents() {
     }
     appendCell(row, event.audio_triggered ? "Çalındı" : event.trigger_reason);
     const imageCell = document.createElement("td");
+    imageCell.className = "snapshot-cell";
     if (event.snapshot_url) {
       const link = document.createElement("a");
       link.className = "snapshot-link";
       link.href = event.snapshot_url;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      link.textContent = "Görüntüle";
+      link.setAttribute("aria-label", `${event.species} algılama fotoğrafını aç`);
+      const image = document.createElement("img");
+      image.className = "snapshot-thumbnail";
+      image.src = event.snapshot_url;
+      image.alt = `${event.species} algılama fotoğrafı`;
+      image.loading = "lazy";
+      image.decoding = "async";
+      link.append(image);
       imageCell.append(link);
     } else {
       imageCell.textContent = "—";
@@ -173,6 +182,18 @@ deterrenceButton.addEventListener("click", () => {
 soundButton.addEventListener("click", () => postAction("/api/test-sound", undefined, "Ses testi başlatıldı."));
 document.querySelector("#refresh-button").addEventListener("click", () => {
   refreshEvents().catch((error) => showMessage(error.message, true));
+});
+clearHistoryButton.addEventListener("click", () => {
+  const confirmed = window.confirm(
+    "Tüm geçmiş algılama kayıtları ve fotoğraflar silinsin mi? Bu işlem geri alınamaz.",
+  );
+  if (confirmed) {
+    postAction(
+      "/api/events/clear",
+      undefined,
+      "Geçmiş kayıtları temizlendi.",
+    );
+  }
 });
 
 refreshStatus();

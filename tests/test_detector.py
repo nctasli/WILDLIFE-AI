@@ -51,6 +51,34 @@ def test_detection_uses_model_classes_and_confidence_threshold() -> None:
     assert not detector.supports_class("fox")
 
 
+def test_detection_excludes_non_person_non_animal_classes() -> None:
+    class MixedModel:
+        names = {
+            0: "person",
+            15: "cat",
+            56: "chair",
+            62: "tv",
+            67: "cell phone",
+        }
+
+        def predict(self, **kwargs: object) -> list[object]:
+            del kwargs
+            boxes = [
+                SimpleNamespace(
+                    cls=np.array(class_id),
+                    conf=np.array(0.9),
+                    xyxy=np.array([[1, 2, 30, 40]]),
+                )
+                for class_id in self.names
+            ]
+            return [SimpleNamespace(names=self.names, boxes=boxes)]
+
+    detector = AnimalDetector(model=MixedModel())
+    detections = detector.detect(np.zeros((100, 100, 3), dtype=np.uint8))
+
+    assert [detection.class_name for detection in detections] == ["person", "cat"]
+
+
 def test_configured_targets_absent_from_model_are_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "TARGET_ANIMALS", frozenset({"fox", "cat"}))
     detector = AnimalDetector(model=FakeModel())

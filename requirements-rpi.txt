@@ -15,6 +15,7 @@ ultralytics>=8.3,<9.0
 
 # Sesli Caydırma Motoru
 pygame>=2.5,<3.0
+onvif-zeep>=0.2.12
 
 # Çekirdek Kütüphaneler
 numpy>=1.26.0,<3.0

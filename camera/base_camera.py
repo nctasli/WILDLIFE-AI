@@ -6,6 +6,7 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from typing import TypeAlias
+from urllib.parse import urlsplit, urlunsplit
 
 import cv2
 import numpy as np
@@ -51,20 +52,36 @@ class BaseCamera(ABC):
             if capture is None or not capture.isOpened():
                 if capture is not None:
                     capture.release()
-                logger.warning("Camera source could not be opened: %s", self.source)
+                logger.warning(
+                    "Camera source could not be opened: %s",
+                    self._source_for_log(self.source),
+                )
                 return False
 
             self._capture = capture
             self._configure_capture(capture)
-            logger.info("Camera connected: %s", self.source)
+            logger.info("Camera connected: %s", self._source_for_log(self.source))
             return True
         except cv2.error:
-            logger.exception("OpenCV failed to open camera source: %s", self.source)
+            logger.exception(
+                "OpenCV failed to open camera source: %s",
+                self._source_for_log(self.source),
+            )
             self._release_capture()
             return False
 
     def _configure_capture(self, capture: cv2.VideoCapture) -> None:
         """Allow source-specific capture configuration."""
+
+    @staticmethod
+    def _source_for_log(source: int | str) -> int | str:
+        if not isinstance(source, str):
+            return source
+        parts = urlsplit(source)
+        if not parts.scheme or not parts.netloc:
+            return source
+        safe_netloc = parts.netloc.rsplit("@", 1)[-1]
+        return urlunsplit((parts.scheme, safe_netloc, parts.path, "", ""))
 
     def read(self) -> Frame | None:
         """Read a frame; return ``None`` while disconnected or at end-of-file."""
@@ -81,7 +98,10 @@ class BaseCamera(ABC):
         try:
             success, frame = self._capture.read()
         except cv2.error:
-            logger.exception("OpenCV failed while reading camera source: %s", self.source)
+            logger.exception(
+                "OpenCV failed while reading camera source: %s",
+                self._source_for_log(self.source),
+            )
             self._release_capture()
             return None
 
@@ -89,9 +109,15 @@ class BaseCamera(ABC):
             return frame
 
         if self.reconnect_on_failure:
-            logger.warning("Camera read failed; will retry connection: %s", self.source)
+            logger.warning(
+                "Camera read failed; will retry connection: %s",
+                self._source_for_log(self.source),
+            )
         else:
-            logger.info("Video source reached its end or could not provide a frame: %s", self.source)
+            logger.info(
+                "Video source reached its end or could not provide a frame: %s",
+                self._source_for_log(self.source),
+            )
             self._ended = True
         self._release_capture()
         return None

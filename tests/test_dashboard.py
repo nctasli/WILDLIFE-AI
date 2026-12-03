@@ -19,8 +19,26 @@ class FakeAudioPlayer:
         self.stop_count = 0
         self.is_playing = False
 
-    def play(self, sound_path: str | Path, *, volume: float | None = None) -> None:
+    def play(
+        self,
+        sound_path: str | Path,
+        *,
+        volume: float | None = None,
+        loop: bool = False,
+    ) -> None:
         del sound_path, volume
+        del loop
+        self.play_count += 1
+        self.is_playing = True
+
+    def play_sequence(
+        self,
+        sound_paths: tuple[str | Path, ...],
+        *,
+        volume: float | None = None,
+        duration_seconds: float,
+    ) -> None:
+        del sound_paths, volume, duration_seconds
         self.play_count += 1
         self.is_playing = True
 
@@ -68,6 +86,9 @@ class FakeDatabase:
 
     def list_recent_events(self, limit: int = 100) -> list[dict[str, object]]:
         return self._events[:limit]
+
+    def clear_history(self) -> None:
+        self._events.clear()
 
 
 class FakeController:
@@ -128,7 +149,11 @@ def test_dashboard_status_history_and_snapshot_routes(
     )
     client = create_app(controller).test_client()
 
-    assert client.get("/").status_code == 200
+    page = client.get("/")
+    assert page.status_code == 200
+    assert b'src="/logo.png"' in page.data
+    assert client.get("/logo.png").mimetype == "image/png"
+    assert "Kayıt temizle".encode("utf-8") in page.data
     status = client.get("/api/status")
     assert status.status_code == 200
     status_data = status.json
@@ -143,6 +168,10 @@ def test_dashboard_status_history_and_snapshot_routes(
     assert client.get(snapshot_url).data == b"jpeg fixture"
     assert client.get("/api/events?limit=0").status_code == 400
     assert client.get("/snapshots/../secret.jpg").status_code == 404
+
+    cleared = client.post("/api/events/clear")
+    assert cleared.status_code == 200
+    assert client.get("/api/events").json == {"events": []}
 
 
 def test_remote_dashboard_requires_password(
@@ -160,7 +189,9 @@ def test_remote_dashboard_requires_password(
 
 def test_dashboard_worker_stream_control_and_emergency_stop(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(config, "PTZ_SCAN_ENABLED", False)
     camera = FakeCamera()
     audio = FakeAudioPlayer()
     database = WildlifeDatabase(tmp_path / "wildlife.sqlite3")
@@ -210,6 +241,7 @@ def test_sound_test_is_only_available_while_monitoring_is_stopped(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(config, "PTZ_SCAN_ENABLED", False)
     monkeypatch.setattr(config, "DEFAULT_SOUND_PATH", tmp_path / "warning.wav")
     audio = FakeAudioPlayer()
     controller = DashboardController(

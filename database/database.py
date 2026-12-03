@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import threading
 import uuid
@@ -309,6 +310,49 @@ class WildlifeDatabase:
         except sqlite3.Error:
             logger.exception("Could not read detection history")
             raise
+
+    def clear_history(self) -> None:
+        """Delete detection history and its generated snapshot images."""
+        snapshot_dir = Path(config.SNAPSHOTS_DIR).resolve()
+        try:
+            with self._lock, self._connection:
+                snapshot_rows = self._connection.execute(
+                    """
+                    SELECT snapshot_path FROM events WHERE snapshot_path IS NOT NULL
+                    UNION
+                    SELECT snapshot_path FROM detections WHERE snapshot_path IS NOT NULL
+                    """
+                ).fetchall()
+                self._connection.execute("DELETE FROM detections")
+                self._connection.execute("DELETE FROM events")
+        except sqlite3.Error:
+            logger.exception("Could not clear detection history")
+            raise
+
+        snapshot_paths = {
+            path
+            for row in snapshot_rows
+            if (stored_path := row["snapshot_path"])
+            and (path := Path(str(stored_path)).resolve()).parent == snapshot_dir
+        }
+        if snapshot_dir.is_dir():
+            snapshot_paths.update(
+                path.resolve()
+                for path in snapshot_dir.iterdir()
+                if path.is_file() and re.fullmatch(r"[0-9a-f]{32}\.jpg", path.name)
+            )
+
+        failed_paths: list[Path] = []
+        for path in snapshot_paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.exception("Could not delete snapshot file %s", path)
+                failed_paths.append(path)
+        if failed_paths:
+            raise OSError(
+                f"History was cleared, but {len(failed_paths)} snapshot file(s) remain."
+            )
 
     def close(self) -> None:
         """Close the SQLite connection."""

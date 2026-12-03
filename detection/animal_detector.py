@@ -16,6 +16,20 @@ import config
 
 logger = logging.getLogger("detection.model")
 Box = tuple[int, int, int, int]
+COCO_ANIMAL_CLASSES = frozenset(
+    {
+        "bird",
+        "cat",
+        "dog",
+        "horse",
+        "sheep",
+        "cow",
+        "elephant",
+        "bear",
+        "zebra",
+        "giraffe",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -57,6 +71,16 @@ class AnimalDetector:
 
         self._model = model if model is not None else self._load_model(self.model_path)
         self._class_names = self._normalize_names(self._model.names)
+        self._person_and_animal_classes = {
+            "person",
+            *COCO_ANIMAL_CLASSES,
+            *(animal.casefold().strip() for animal in config.TARGET_ANIMALS),
+            *(
+                alias.casefold().strip()
+                for aliases in config.TARGET_SPECIES_ALIASES.values()
+                for alias in aliases
+            ),
+        }
         logger.info(
             "YOLO model loaded from %s with %d class(es)",
             self.model_path,
@@ -135,6 +159,8 @@ class AnimalDetector:
                 class_name = names.get(class_id, self._class_names.get(class_id))
                 if class_name is None:
                     logger.warning("Model returned unknown class id %d; skipping detection", class_id)
+                    continue
+                if class_name.casefold().strip() not in self._person_and_animal_classes:
                     continue
                 confidence = self._to_scalar(box.conf)
                 if confidence < self.confidence_threshold:

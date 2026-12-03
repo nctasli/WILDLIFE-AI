@@ -118,6 +118,29 @@ def test_recent_query_limit_must_be_positive(tmp_path: Path) -> None:
             database.list_recent_detections(-1)
 
 
+def test_clear_history_removes_rows_and_snapshot_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshots = tmp_path / "snapshots"
+    monkeypatch.setattr(config, "SNAPSHOTS_DIR", snapshots)
+    detection = _detection(target_confirmed=True, newly_confirmed=True)
+    with WildlifeDatabase(tmp_path / "wildlife.sqlite3") as database:
+        snapshot = database.save_snapshot(
+            detection,
+            np.zeros((32, 48, 3), dtype=np.uint8),
+        )
+        database.record_detection(detection, snapshot_path=snapshot)
+        assert database.list_recent_events()
+        assert database.list_recent_detections()
+
+        database.clear_history()
+
+        assert database.list_recent_events() == []
+        assert database.list_recent_detections() == []
+        assert not snapshot.exists()
+
+
 def test_preview_persists_every_detection_and_target_snapshot(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

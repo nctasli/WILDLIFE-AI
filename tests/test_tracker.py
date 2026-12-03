@@ -104,6 +104,15 @@ def test_configured_species_alias_is_targeted() -> None:
     assert result.newly_confirmed
 
 
+def test_default_targets_include_jackal_species_aliases() -> None:
+    tracker = AnimalTracker(confirmation_frames=1)
+
+    result = tracker.update([_detection("black-backed jackal")])[0]
+
+    assert result.target_confirmed
+    assert result.newly_confirmed
+
+
 def test_uncertain_taxonomy_is_never_a_target() -> None:
     tracker = AnimalTracker(
         target_species={"wolf"},

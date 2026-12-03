@@ -19,7 +19,21 @@ _MAX_REMEMBERED_EVENTS = 4096
 
 
 class AudioOutput(Protocol):
-    def play(self, sound_path: str | Path, *, volume: float | None = None) -> None: ...
+    def play(
+        self,
+        sound_path: str | Path,
+        *,
+        volume: float | None = None,
+        loop: bool = False,
+    ) -> None: ...
+
+    def play_sequence(
+        self,
+        sound_paths: tuple[Path, ...],
+        *,
+        volume: float | None = None,
+        duration_seconds: float,
+    ) -> None: ...
 
     def stop(self) -> None: ...
 
@@ -164,9 +178,20 @@ class DeterrentTrigger:
             )
             return TriggerResult(event_id, species, False, "cooldown", remaining)
 
-        sound_path = self.species_sound_files.get(configured_species, self.default_sound_path)
         try:
-            self.audio_player.play(sound_path, volume=config.MAX_AUDIO_VOLUME)
+            species_sound_path = self.species_sound_files.get(configured_species)
+            if species_sound_path is not None:
+                self.audio_player.play(
+                    species_sound_path,
+                    volume=config.MAX_AUDIO_VOLUME,
+                    loop=True,
+                )
+            else:
+                self.audio_player.play_sequence(
+                    config.DETERRENCE_SOUND_SEQUENCE,
+                    volume=config.MAX_AUDIO_VOLUME,
+                    duration_seconds=config.DETERRENCE_AUDIO_DURATION_SECONDS,
+                )
         except (FileNotFoundError, OSError, RuntimeError, ValueError):
             self.enabled = False
             logger.exception(

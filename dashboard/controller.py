@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 import config
-from camera import NightModeEnhancer, create_camera
+from camera import NightModeEnhancer, PTZScanSchedule, create_camera
 from database import WildlifeDatabase
 from detection import AnimalDetector
 from detection.base_detector import FrameDetector
@@ -225,8 +225,38 @@ class DashboardController:
     def _run(self, stop_event: threading.Event) -> None:
         camera: DashboardCamera | None = None
         trigger: DeterrentTrigger | None = None
+        ptz_controller = None
         try:
             camera = self._camera_factory()
+            ptz_scan: PTZScanSchedule | None = None
+            if config.PTZ_SCAN_ENABLED:
+                if config.CAMERA_SOURCE not in ("rtsp", "tapo"):
+                    raise RuntimeError(
+                        "PTZ_SCAN_ENABLED requires CAMERA_SOURCE to be 'rtsp' or 'tapo'."
+                    )
+                try:
+                    from camera.ptz_controller import TapoPTZController
+                except ImportError as exc:
+                    raise RuntimeError(
+                        "ONVIF PTZ support is missing; install it with "
+                        "'python -m pip install -r requirements.txt'."
+                    ) from exc
+                ptz_controller = TapoPTZController()
+                ptz_controller.connect(
+                    host=config.RTSP_CAMERA_IP,
+                    port=config.PTZ_ONVIF_PORT,
+                    username=config.RTSP_CAMERA_USER,
+                    password=config.RTSP_CAMERA_PASSWORD,
+                )
+                ptz_scan = PTZScanSchedule(
+                    ptz_controller,
+                    step_degrees=config.PTZ_SCAN_STEP_DEGREES,
+                    sweep_degrees=config.PTZ_SCAN_SWEEP_DEGREES,
+                    settle_seconds=config.PTZ_SCAN_SETTLE_SECONDS,
+                    startup_delay_seconds=config.PTZ_SCAN_STARTUP_DELAY_SECONDS,
+                    target_recheck_seconds=config.PTZ_SCAN_TARGET_RECHECK_SECONDS,
+                )
+                ptz_scan.start()
             detector = self._detector_factory()
             tracker = AnimalTracker()
             trigger = DeterrentTrigger(
@@ -244,12 +274,13 @@ class DashboardController:
                 display=False,
                 detector=detector,
                 analysis_every=config.DASHBOARD_ANALYSIS_EVERY,
-                tracker=tracker,
+                tracker=tracker if ptz_scan is None else None,
                 trigger=trigger,
                 database=self.database,
                 stop_event=stop_event,
                 frame_callback=self._publish_frame,
                 enhancer=NightModeEnhancer(),
+                ptz_scan=ptz_scan,
             )
         except Exception as exc:
             logger.exception("Dashboard monitoring worker failed.")
@@ -260,6 +291,8 @@ class DashboardController:
         finally:
             if camera is not None:
                 camera.release()
+            if ptz_controller is not None:
+                ptz_controller.disconnect()
             self._audio_player.stop()
             with self._lock:
                 self._camera = None

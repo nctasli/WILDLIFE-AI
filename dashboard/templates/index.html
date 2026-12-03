@@ -12,11 +12,11 @@
     <main class="shell">
       <header class="topbar">
         <div class="brand">
-          <div class="brand-mark" aria-hidden="true">W</div>
-          <div>
-            <p class="eyebrow">YABAN HAYATI GÖZLEM SİSTEMİ</p>
-            <h1>WILDLIFE<span>-AI</span></h1>
-          </div>
+          <img
+            class="brand-logo"
+            src="{{ url_for('dashboard_logo') }}"
+            alt="WILDLIFE-AI — Yaban Hayatı Gözlem Sistemi"
+          >
         </div>
         <div class="system-pill" id="system-pill" role="status" aria-live="polite">
           <span class="status-dot" aria-hidden="true"></span>
@@ -98,7 +98,10 @@
             <p class="eyebrow">SQLITE KAYITLARI</p>
             <h2>Tespit geçmişi</h2>
           </div>
-          <button class="button button-quiet" id="refresh-button" type="button">Yenile</button>
+          <div class="history-actions">
+            <button class="button button-danger" id="clear-history-button" type="button">Kayıt temizle</button>
+            <button class="button button-quiet" id="refresh-button" type="button">Yenile</button>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -109,7 +112,7 @@
                 <th scope="col">Güven</th>
                 <th scope="col">Hedef</th>
                 <th scope="col">Ses sonucu</th>
-                <th scope="col">Görüntü</th>
+                <th scope="col">Fotoğraf</th>
               </tr>
             </thead>
             <tbody id="events-body">

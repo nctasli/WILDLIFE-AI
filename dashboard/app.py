@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Protocol
@@ -31,6 +32,8 @@ _AUDIO_PASSWORD_ENV = "WILDLIFE_DASHBOARD_PASSWORD"
 
 class DashboardDatabase(Protocol):
     def list_recent_events(self, limit: int = 100) -> list[dict[str, object]]: ...
+
+    def clear_history(self) -> None: ...
 
 
 class DashboardService(Protocol):
@@ -90,6 +93,11 @@ def create_app(
     def index() -> str:
         return render_template("index.html")
 
+    @dashboard.get("/logo.png")
+    def dashboard_logo() -> Response:
+        logo_path = Path(__file__).resolve().parent / "logo.png"
+        return send_file(logo_path, mimetype="image/png", conditional=True)
+
     @dashboard.get("/video_feed")
     def video_feed() -> Response:
         def generate():
@@ -145,6 +153,20 @@ def create_app(
                         filename=image_path.name,
                     )
         return jsonify(events=rows)
+
+    @dashboard.post("/api/events/clear")
+    def clear_events() -> Response | tuple[Response, int]:
+        try:
+            service.database.clear_history()
+        except sqlite3.Error:
+            logger.exception("Could not clear dashboard detection history.")
+            return jsonify(error="Geçmiş kayıtları temizlenemedi."), 500
+        except OSError:
+            logger.exception("History was cleared, but some snapshot files could not be deleted.")
+            return jsonify(
+                error="Kayıtlar temizlendi ancak bazı fotoğraflar silinemedi."
+            ), 500
+        return jsonify(cleared=True)
 
     @dashboard.get("/snapshots/<path:filename>")
     def snapshot_image(filename: str) -> Response:

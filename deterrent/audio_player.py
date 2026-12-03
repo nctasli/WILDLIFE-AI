@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
+import platform
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Callable
 
@@ -14,6 +17,16 @@ import config
 
 logger = logging.getLogger("deterrent.audio")
 _HARD_VOLUME_CEILING = 0.25
+
+
+def _read_worker_stderr(process: Any) -> str:
+    stream = getattr(process, "stderr", None)
+    if stream is None:
+        return ""
+    try:
+        return stream.read().strip()
+    finally:
+        stream.close()
 
 
 class AudioPlayer:
@@ -40,6 +53,7 @@ class AudioPlayer:
         sound_path: str | Path,
         *,
         volume: float | None = None,
+        loop: bool = False,
     ) -> None:
         """Start playback asynchronously; missing/invalid media raises."""
         path = Path(sound_path)
@@ -52,26 +66,75 @@ class AudioPlayer:
                 f"volume must be greater than 0 and no greater than {self.max_volume}."
             )
 
-        if self.is_playing:
-            raise RuntimeError("Audio playback is already in progress.")
-
         worker_path = Path(__file__).with_name("audio_worker.py")
-        environment = os.environ.copy()
-        environment["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
-        # Headless Linux / Raspberry Pi: tell SDL to use ALSA and a dummy video
-        # driver so pygame can initialise without a display (ignored on Windows).
-        environment.setdefault("SDL_AUDIODRIVER", "alsa")
-        environment.setdefault("SDL_VIDEODRIVER", "dummy")
-        process = self._process_factory(
+        self._start_worker(
             [
                 sys.executable,
                 str(worker_path),
                 str(path),
                 f"{selected_volume:.4f}",
+                "1" if loop else "0",
             ],
+            str(path),
+            selected_volume,
+        )
+
+    def play_sequence(
+        self,
+        sound_paths: Sequence[str | Path],
+        *,
+        volume: float | None = None,
+        duration_seconds: float,
+    ) -> None:
+        """Loop a sound sequence in order until its total duration expires."""
+        paths = tuple(Path(sound_path) for sound_path in sound_paths)
+        if not paths:
+            raise ValueError("sound_paths must contain at least one audio file.")
+        if not math.isfinite(duration_seconds) or duration_seconds <= 0:
+            raise ValueError("duration_seconds must be finite and greater than zero.")
+        for path in paths:
+            if not path.is_file():
+                raise FileNotFoundError(f"Audio file does not exist: {path}")
+
+        selected_volume = self.max_volume if volume is None else volume
+        if not 0.0 < selected_volume <= self.max_volume:
+            raise ValueError(
+                f"volume must be greater than 0 and no greater than {self.max_volume}."
+            )
+
+        worker_path = Path(__file__).with_name("audio_worker.py")
+        self._start_worker(
+            [
+                sys.executable,
+                str(worker_path),
+                "--sequence",
+                f"{duration_seconds:.3f}",
+                f"{selected_volume:.4f}",
+                *(str(path) for path in paths),
+            ],
+            ", ".join(str(path) for path in paths),
+            selected_volume,
+        )
+
+    def _start_worker(
+        self,
+        command: list[str],
+        media_description: str,
+        selected_volume: float,
+    ) -> None:
+        if self.is_playing:
+            raise RuntimeError("Audio playback is already in progress.")
+
+        environment = os.environ.copy()
+        environment["PYGAME_HIDE_SUPPORT_PROMPT"] = "1"
+        if platform.system() == "Linux":
+            environment.setdefault("SDL_AUDIODRIVER", "alsa")
+            environment.setdefault("SDL_VIDEODRIVER", "dummy")
+        process = self._process_factory(
+            command,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=None,
+            stderr=subprocess.PIPE,
             text=True,
             env=environment,
         )
@@ -80,13 +143,19 @@ class AudioPlayer:
             process.stdout.close()
         if ready.strip() != "READY":
             return_code = process.wait()
+            worker_error = _read_worker_stderr(process)
+            error_detail = f": {worker_error}" if worker_error else ""
             raise RuntimeError(
-                f"Audio worker failed to start playback for {path} "
-                f"(exit code {return_code})."
+                f"Audio worker failed to start playback for {media_description} "
+                f"(exit code {return_code}){error_detail}"
             )
 
         self._process = process
-        logger.info("Started audio playback: %s at volume %.2f", path, selected_volume)
+        logger.info(
+            "Started audio playback: %s at volume %.2f",
+            media_description,
+            selected_volume,
+        )
 
     @property
     def is_playing(self) -> bool:
@@ -96,7 +165,11 @@ class AudioPlayer:
         if return_code is None:
             return True
         if return_code != 0:
-            raise RuntimeError(f"Audio worker exited with code {return_code}.")
+            worker_error = _read_worker_stderr(self._process)
+            error_detail = f": {worker_error}" if worker_error else ""
+            raise RuntimeError(
+                f"Audio worker exited with code {return_code}{error_detail}"
+            )
         return False
 
     def stop(self) -> None:
@@ -111,6 +184,7 @@ class AudioPlayer:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait()
+        _read_worker_stderr(process)
         logger.info("Audio playback stopped.")
 
     def wait_until_finished(self, poll_interval_seconds: float = 0.05) -> None:

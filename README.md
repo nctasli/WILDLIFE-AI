@@ -49,7 +49,9 @@ python main.py --source video --video /path/to/video.mp4 --detect
 eğitilmiş modeli `--model /path/to/model.pt` ile seçin. Çizilen etiket ve
 `supported_classes` yalnızca modelin kendi sınıf listesini gösterir; COCO
 YOLO11n modelinde fox, coyote ve wild boar sınıfları bulunmaz. Tespit aşaması
-ses tetiklemez.
+ses tetiklemez. YOLO görüntüsünde yalnızca `person` ve bilinen hayvan sınıfları
+(COCO hayvanları ile `TARGET_ANIMALS` ve tanımlı tür eş anlamlıları) gösterilir;
+chair, TV ve cep telefonu gibi diğer sınıflar elenir.
 
 ## Raspberry Pi hedefi
 
@@ -103,6 +105,53 @@ Gizlilik ve Güvenlik > Kamera izni verin. ESP32 bağlantı testi aynı komutla
 `--source esp32` seçilerek yapılabilir; bağlı olmayan cihazlarda uygulama
 çökmeden yeniden bağlanmayı dener.
 
+## PTZ kamerayla çevrimli tarama
+
+ONVIF/PTZ destekli Tapo veya uyumlu bir IP kamerada tarama başlayınca kamera
+önce mevcut konumundan sola doğru 180 derece göreli hareket komutu alır. Bu
+komuttan varsayılan 5 saniye sonra ilk kare analiz edilir. Ardından kamera
+sağa 45 derece hareket eder ve her hareketten sonra görüntüyü analiz eder:
+sol uç, 45, 90, 135 ve 180 derece sağ uç. Hedef hayvan bulunursa aynı açıda
+kalır. Ses tetiklenirse PTZ tarama 5 dakika boyunca duraklatılır; ses önce
+`sound1.wav`, ardından
+`sound2.wav` olacak şekilde yaklaşık 1 dakika çalar. Ses bittikten sonra kamera
+tarama süresi dolana kadar bekler, ardından aynı konumdan devam eder. Ses
+tetiklenmezse kamera 5 saniye sonra aynı açıyı yeniden kontrol
+eder. Sağ uca ulaştıktan sonra sola tek
+seferde 180 derece dönmek yerine 45 derecelik adımlarla geri tarar; sol uca
+ulaşınca tekrar sağa adım adım ilerler.
+
+Kamera hesabı ve ağ adresini `config.py` içindeki `RTSP_CAMERA_IP`,
+`RTSP_CAMERA_USER`, `RTSP_CAMERA_PASSWORD` ve `PTZ_ONVIF_PORT` ile ayarlayın.
+RTSP görüntü adresi de aynı dosyadaki `RTSP_STREAM_URL` üzerinden seçilir.
+ONVIF/PTZ ve RTSP erişimi kamera ayarlarında etkin olmalıdır. Bağımlılıkları
+kurup tek seferlik tarama modunu çalıştırın:
+
+```bash
+python -m pip install -r requirements.txt
+python main.py --source tapo --ptz-scan --no-display
+```
+
+ONVIF denetleyicisi artık ana kamera paketindedir: `camera.ptz_controller`.
+PTZ bağımlılığı ana `requirements.txt` ve `requirements-rpi.txt` dosyalarında
+tanımlıdır.
+
+Komut satırında `--ptz-scan` algılamayı kendisi etkinleştirir ve her tarama
+noktasında yalnızca bir kareyi analiz eder. Dashboard için `CAMERA_SOURCE`'u
+`"tapo"` veya `"rtsp"` yapıp `PTZ_SCAN_ENABLED = True` olarak ayarlayın.
+PTZ hareketi `move_degrees()` üzerinden ONVIF göreli hareket kullanır; 180
+derecelik komut kameranın her modelde kesin mekanik sol sınıra ulaşacağını
+garanti etmez. Kamera modeline ve firmware'ine göre 45 derece de yaklaşık
+olabilir, bu yüzden ilk çalıştırmada gerçek görüş açılarını doğrulayın. Tek
+karelik taramada hedef hayvan algılanırsa yapılandırılmış ses tetiklenebilir;
+algılama doğrulaması tek kare üzerinden yapılır. Otomatik caydırma tetiklenince
+`sound1.wav` ve `sound2.wav` sırasıyla toplam 1 dakika çalar; tarama ise
+5 dakika duraklar ve ardından kaldığı açıdan devam eder. Ses için hedef türün
+`TARGET_ANIMALS` listesinde
+olması ve otomatik caydırmanın etkinleştirilmesi gerekir. Varsayılan YOLO/COCO modeli
+tilki, çakal ve yaban domuzunu tanımaz; bu türler için uygun eğitilmiş bir
+model veya `--detector speciesnet` seçin.
+
 ## SpeciesNet ile tür sınıflandırma denemesi
 
 SpeciesNet kamera tuzağına yönelik hayvan tespiti ve tür sınıflandırmasını
@@ -150,9 +199,10 @@ python main.py --source video --video testvideo.mp4 --detector speciesnet \
 ESP32 için `--source esp32` kullanılır. `config.py` içinde
 `AUTOMATIC_DETERRENCE_ENABLED` varsayılanı `False`, cooldown 300 saniye,
 ses seviyesi üst sınırı 0.25 ve tür başına ses dosyası eşlemesi
-`SPECIES_SOUND_FILES` olarak tanımlıdır. Eşleşme yoksa `DEFAULT_SOUND_PATH`
-kullanılır. Ses dosyası yoksa hata loglanır ve otomatik caydırma o çalışma
-oturumu için devre dışı bırakılır; sahte başarı üretilmez.
+`SPECIES_SOUND_FILES` olarak tanımlıdır. Eşleşme yoksa `sound1.wav` ve
+`sound2.wav` sırasıyla 60 saniyeye kadar çalar; türe özel eşleşmeler mevcut
+tek-dosya davranışını korur. Dosyalardan biri yoksa hata loglanır ve otomatik
+caydırma o çalışma oturumu için devre dışı bırakılır; sahte başarı üretilmez.
 
 Önizleme penceresinde `x` otomatik caydırmayı devre dışı bırakıp devam eden
 sesi hemen durdurur; `q` uygulamayı kapatır ve sesi durdurur. İnsan/evcil
@@ -225,8 +275,9 @@ video/snapshot'ları, veritabanını ve logları Git'e eklemeyin.
 
 Panelde otomatik caydırma ayrıca ve açıkça etkinleştirilmelidir; varsayılanı
 kapalıdır. Manuel ses testi sadece sistem durmuşken kullanılabilir ve
-`DEFAULT_SOUND_PATH` dosyasını çalar. Acil durdurma devam eden sesi keser ve
-caydırmayı kapatır. Eşik, hedef ve cooldown güvenlik kontrolleri panel
+`DEFAULT_SOUND_PATH` dosyasını çalar. Otomatik tetikleme varsayılan olarak
+`sound1.wav` ve `sound2.wav` dosyalarını sırayla 60 saniye çalar. Acil
+durdurma devam eden sesi keser ve caydırmayı kapatır. Eşik, hedef ve cooldown güvenlik kontrolleri panel
 tarafından değiştirilmez; `config.py` ve mevcut takip/tetikleme kuralları
 geçerlidir. Panel işlevleri Flask test istemcisi ve mock kamera/ses ile
 donanımsız doğrulanabilir:

@@ -14,9 +14,9 @@ import cv2
 import numpy as np
 
 import config
-from camera import NightModeEnhancer, create_camera
+from camera import NightModeEnhancer, PTZScanSchedule, create_camera
 from database import WildlifeDatabase
-from detection import AnimalDetector
+from detection import AnimalDetector, Detection
 from detection.base_detector import FrameDetector
 from detection.tracker import AnimalTracker
 from deterrent import AudioPlayer, DeterrentTrigger
@@ -71,17 +71,32 @@ def run_preview(
     stop_event: threading.Event | None = None,
     frame_callback: Callable[[np.ndarray], None] | None = None,
     enhancer: NightModeEnhancer | None = None,
+    ptz_scan: PTZScanSchedule | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """Preview camera frames, optionally detecting and drawing model results."""
     if analysis_every <= 0:
         raise ValueError("analysis_every must be greater than zero.")
+    if ptz_scan is not None and detector is None:
+        raise ValueError("A detector is required when PTZ scanning is enabled.")
 
     frame_count = 0
     current_detections: list[Detection] = []
-    if not camera.open():
-        logger.warning("Camera is not available yet; waiting for connection.")
-
+    deterrence_until: float | None = None
+    scan_tracker = (
+        AnimalTracker(confirmation_frames=1)
+        if ptz_scan is not None
+        else None
+    )
+    confirmation_frames = (
+        1 if ptz_scan is not None else config.CONSECUTIVE_CONFIRMATION_FRAMES
+    )
     try:
+        if not camera.open():
+            logger.warning("Camera is not available yet; waiting for connection.")
+        if ptz_scan is not None:
+            ptz_scan.start()
+
         while (
             (stop_event is None or not stop_event.is_set())
             and (max_frames is None or frame_count < max_frames)
@@ -99,10 +114,32 @@ def run_preview(
                 frame, _, _ = enhancer.enhance(frame)
 
             frame_count += 1
+            if deterrence_until is not None and clock() >= deterrence_until:
+                if trigger is not None:
+                    trigger.audio_player.stop()
+                deterrence_until = None
+                logger.info("Five-minute deterrence period ended; resuming PTZ scan.")
+
+            should_analyze = (
+                detector is not None
+                and (frame_count - 1) % analysis_every == 0
+            )
+            if ptz_scan is not None:
+                if ptz_scan.advance_if_due():
+                    current_detections = []
+                    scan_tracker = AnimalTracker(confirmation_frames=1)
+                    continue
+                should_analyze = ptz_scan.capture_due()
+
             if detector is not None:
-                if (frame_count - 1) % analysis_every == 0:
+                if should_analyze:
+                    deterrence_started = False
                     current_detections = detector.detect(frame)
-                    if tracker is not None:
+                    if ptz_scan is not None:
+                        if scan_tracker is None:
+                            raise RuntimeError("PTZ scan tracker is not initialized.")
+                        current_detections = scan_tracker.update(current_detections)
+                    elif tracker is not None:
                         current_detections = tracker.update(current_detections)
                     for detection in current_detections:
                         snapshot_path: Path | None = None
@@ -129,7 +166,7 @@ def run_preview(
                             detection.track_id,
                             detection.target_confirmed,
                             detection.target_progress,
-                            config.CONSECUTIVE_CONFIRMATION_FRAMES,
+                            confirmation_frames,
                             detection.track_state,
                             " [NEWLY CONFIRMED]" if detection.newly_confirmed else "",
                         )
@@ -145,13 +182,40 @@ def run_preview(
                                     trigger_result.reason,
                                     trigger_result.cooldown_remaining_seconds,
                                 )
+                                if trigger_result.triggered:
+                                    deterrence_started = True
+                                    deterrence_until = (
+                                        clock() + config.DETERRENCE_DURATION_SECONDS
+                                    )
                         if database is not None:
                             database.record_detection(
                                 detection,
                                 snapshot_path=snapshot_path,
                                 trigger_result=trigger_result,
                             )
-                frame = detector.annotate(frame, current_detections)
+                    if ptz_scan is not None:
+                        logger.info(
+                            "PTZ scan analyzed offset %.0f degrees; %d detection(s).",
+                            ptz_scan.position_degrees,
+                            len(current_detections),
+                        )
+                        ptz_scan.capture_completed(
+                            target_detected=any(
+                                detection.target_confirmed
+                                for detection in current_detections
+                            )
+                        )
+                        if deterrence_started:
+                            ptz_scan.pause_for(
+                                config.DETERRENCE_DURATION_SECONDS,
+                                now=clock(),
+                            )
+                visible_detections = (
+                    current_detections
+                    if ptz_scan is None or should_analyze
+                    else []
+                )
+                frame = detector.annotate(frame, visible_detections)
             if frame_callback is not None:
                 frame_callback(frame)
             if display:
@@ -194,6 +258,11 @@ def _parse_args(arguments: Sequence[str] | None = None) -> argparse.Namespace:
         "--detect",
         action="store_true",
         help="Run the selected detector and draw bounding boxes.",
+    )
+    parser.add_argument(
+        "--ptz-scan",
+        action="store_true",
+        help="Scan an ONVIF PTZ camera and analyze one frame per scan position.",
     )
     parser.add_argument(
         "--detector",
@@ -256,6 +325,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         raise ValueError("--max-frames must be greater than zero.")
     if args.analysis_every <= 0:
         raise ValueError("--analysis-every must be greater than zero.")
+    if args.ptz_scan and args.source not in ("rtsp", "tapo"):
+        raise ValueError("--ptz-scan requires --source rtsp or tapo.")
 
     audio_player = AudioPlayer()
     if args.test_sound:
@@ -274,22 +345,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
         rtsp_stream_url=args.rtsp_url,
     )
     detector: FrameDetector | None = None
-    if args.detect and args.detector == "yolo":
-        detector = AnimalDetector(model_path=args.model)
-    elif args.detector == "speciesnet":
-        from detection.speciesnet_detector import SpeciesNetAnimalDetector
-
-        detector = SpeciesNetAnimalDetector()
-    tracker = AnimalTracker() if detector is not None else None
-    trigger = (
-        DeterrentTrigger(
-            audio_player,
-            enabled=config.AUTOMATIC_DETERRENCE_ENABLED or args.enable_deterrence,
-        )
-        if detector is not None
-        else None
-    )
-    database = WildlifeDatabase()
+    tracker: AnimalTracker | None = None
+    trigger: DeterrentTrigger | None = None
+    ptz_controller = None
+    ptz_scan: PTZScanSchedule | None = None
+    database: WildlifeDatabase | None = None
     enhancer: NightModeEnhancer | None = None
     if args.night_mode == "on":
         enhancer = NightModeEnhancer(enabled=True)
@@ -299,6 +359,46 @@ def main(arguments: Sequence[str] | None = None) -> int:
         enhancer = NightModeEnhancer(enabled=False)
 
     try:
+        if args.ptz_scan:
+            try:
+                from camera.ptz_controller import TapoPTZController
+            except ImportError as exc:
+                raise RuntimeError(
+                    "ONVIF PTZ support is missing; install it with "
+                    "'python -m pip install -r requirements.txt'."
+                ) from exc
+            ptz_controller = TapoPTZController()
+            ptz_controller.connect(
+                host=config.RTSP_CAMERA_IP,
+                port=config.PTZ_ONVIF_PORT,
+                username=config.RTSP_CAMERA_USER,
+                password=config.RTSP_CAMERA_PASSWORD,
+            )
+            ptz_scan = PTZScanSchedule(
+                ptz_controller,
+                step_degrees=config.PTZ_SCAN_STEP_DEGREES,
+                sweep_degrees=config.PTZ_SCAN_SWEEP_DEGREES,
+                settle_seconds=config.PTZ_SCAN_SETTLE_SECONDS,
+                startup_delay_seconds=config.PTZ_SCAN_STARTUP_DELAY_SECONDS,
+                target_recheck_seconds=config.PTZ_SCAN_TARGET_RECHECK_SECONDS,
+            )
+            ptz_scan.start()
+        if (args.detect or args.ptz_scan) and args.detector == "yolo":
+            detector = AnimalDetector(model_path=args.model)
+        elif args.detector == "speciesnet":
+            from detection.speciesnet_detector import SpeciesNetAnimalDetector
+
+            detector = SpeciesNetAnimalDetector()
+        tracker = AnimalTracker() if detector is not None and not args.ptz_scan else None
+        trigger = (
+            DeterrentTrigger(
+                audio_player,
+                enabled=config.AUTOMATIC_DETERRENCE_ENABLED or args.enable_deterrence,
+            )
+            if detector is not None
+            else None
+        )
+        database = WildlifeDatabase()
         frames_read = run_preview(
             camera,
             display=not args.no_display,
@@ -309,9 +409,13 @@ def main(arguments: Sequence[str] | None = None) -> int:
             trigger=trigger,
             database=database,
             enhancer=enhancer,
+            ptz_scan=ptz_scan,
         )
     finally:
-        database.close()
+        if ptz_controller is not None:
+            ptz_controller.disconnect()
+        if database is not None:
+            database.close()
     logger.info("Preview finished after reading %d frame(s).", frames_read)
     return 0
 

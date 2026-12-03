@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import threading
 
 import numpy as np
@@ -51,6 +52,25 @@ def test_factory_rejects_unknown_source() -> None:
 def test_esp32_rejects_non_http_stream_url() -> None:
     with pytest.raises(ValueError, match="HTTP or HTTPS"):
         ESP32Camera("rtsp://camera/stream")
+
+
+def test_rtsp_credentials_are_redacted_from_camera_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    capture = FakeCapture("rtsp://camera/stream2", [])
+    monkeypatch.setattr(base_camera.cv2, "VideoCapture", lambda _source: capture)
+    camera = RTSPCamera(
+        "rtsp://user:secret@camera:554/stream2?token=query-secret"
+    )
+
+    with caplog.at_level(logging.INFO, logger="camera.connection"):
+        assert camera.open()
+
+    assert "rtsp://camera:554/stream2" in caplog.text
+    assert "user" not in caplog.text
+    assert "secret" not in caplog.text
+    assert "query-secret" not in caplog.text
 
 
 def test_video_file_read_and_end_of_file(monkeypatch: pytest.MonkeyPatch) -> None:

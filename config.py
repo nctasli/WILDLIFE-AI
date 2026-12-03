@@ -5,19 +5,26 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 
 # Select "webcam", "video", "esp32", or "rtsp" (Tapo / IP camera).
-CAMERA_SOURCE: str = "webcam"
+CAMERA_SOURCE: str = "tapo"
 WEBCAM_INDEX: int = 0
 VIDEO_PATH: Path = BASE_DIR / "samples" / "wildlife.mp4"
-ESP32_CAMERA_IP: str = "192.168.1.50"
+ESP32_CAMERA_IP: str = "192.168.xx.xx"
 ESP32_STREAM_URL: str = f"http://{ESP32_CAMERA_IP}:81/stream"
 
 # TP-Link Tapo / RTSP IP kamera yapılandırması:
 # Tapo Uygulaması -> Kamera Ayarları -> Gelişmiş Ayarlar -> Kamera Hesabı (kullanıcı adı ve şifre)
 # Yüksek Çözünürlük: stream1, Düşük Çözünürlük/Hızlı Akış: stream2 (RPi için stream2 önerilir)
 RTSP_CAMERA_USER: str = "admin"
-RTSP_CAMERA_PASSWORD: str = "admin123"
-RTSP_CAMERA_IP: str = "192.168.1.100"
-RTSP_STREAM_URL: str = f"rtsp://{RTSP_CAMERA_USER}:{RTSP_CAMERA_PASSWORD}@{RTSP_CAMERA_IP}:554/stream2"
+RTSP_CAMERA_PASSWORD: str = "admin"
+RTSP_CAMERA_IP: str = "192.168.xx.xx"
+RTSP_STREAM_URL: str = f"rtsp://{RTSP_CAMERA_USER}:{RTSP_CAMERA_PASSWORD}@{RTSP_CAMERA_IP}:554/stream1"
+PTZ_ONVIF_PORT: int = 2020
+PTZ_SCAN_ENABLED: bool = True
+PTZ_SCAN_STEP_DEGREES: float = 45.0
+PTZ_SCAN_SWEEP_DEGREES: float = 180.0
+PTZ_SCAN_SETTLE_SECONDS: float = 3.0
+PTZ_SCAN_STARTUP_DELAY_SECONDS: float = 5.0
+PTZ_SCAN_TARGET_RECHECK_SECONDS: float = 5.0
 CAMERA_RECONNECT_SECONDS: float = 3.0
 CAMERA_WIDTH: int = 640
 CAMERA_HEIGHT: int = 480
@@ -36,14 +43,26 @@ SPECIESNET_DETECTION_THRESHOLD: float = 0.5
 TARGET_ANIMALS: frozenset[str] = frozenset(
     {
         # Gerçek hedefler
-        "wolf", "fox", "coyote", "wild boar",
+        "wolf", "fox", "coyote", "jackal", "wild boar",
         # Test amaçlı eklenen YOLO sınıfları (telefondan/ekrandan gösterip test edebilirsiniz)
         "dog", "cat", "bird", "bear",  "cow", "sheep"
     }
 )
 TARGET_SPECIES_ALIASES: dict[str, frozenset[str]] = {
-    "wolf": frozenset({"grey wolf", "gray wolf", "timber wolf"}),
-    "wild boar": frozenset({"wild pig", "feral pig"}),
+    "wolf": frozenset({"grey wolf", "gray wolf", "timber wolf", "canis lupus"}),
+    "fox": frozenset({"red fox", "arctic fox", "gray fox", "grey fox", "fennec fox"}),
+    "coyote": frozenset({"prairie wolf", "canis latrans"}),
+    "jackal": frozenset(
+        {
+            "golden jackal",
+            "black-backed jackal",
+            "side-striped jackal",
+            "canis aureus",
+            "canis mesomelas",
+            "canis adustus",
+        }
+    ),
+    "wild boar": frozenset({"wild pig", "feral pig", "sus scrofa"}),
     "dog": frozenset({"domestic dog"}),
 }
 CONFIDENCE_THRESHOLD: float = 0.50
@@ -56,7 +75,13 @@ TRACK_APPROACHING_AREA_RATIO: float = 1.25
 TRACK_MOVING_AWAY_AREA_RATIO: float = 0.8
 
 AUTOMATIC_DETERRENCE_ENABLED: bool = True
-DETERRENCE_COOLDOWN_SECONDS: int = 5
+DETERRENCE_DURATION_SECONDS: int = 300
+DETERRENCE_COOLDOWN_SECONDS: int = DETERRENCE_DURATION_SECONDS
+DETERRENCE_AUDIO_DURATION_SECONDS: int = 60
+DETERRENCE_SOUND_SEQUENCE: tuple[Path, ...] = (
+    BASE_DIR / "sounds" / "sound1.wav",
+    BASE_DIR / "sounds" / "sound2.wav",
+)
 DEFAULT_SOUND_PATH: Path = BASE_DIR / "sounds" / "warning.wav"
 SPECIES_SOUND_FILES: dict[str, Path] = {}
 MAX_AUDIO_VOLUME: float = 0.25
@@ -75,7 +100,7 @@ NIGHT_MODE_DRAW_INDICATOR: bool = True
 
 DASHBOARD_HOST: str = "127.0.0.1"
 DASHBOARD_PORT: int = 5000
-DASHBOARD_DETECTOR: str = "yolo"
+DASHBOARD_DETECTOR: str = "speciesnet"
 DASHBOARD_ANALYSIS_EVERY: int = 3   # Akıcı yayın için her 3 karede 1 analiz (RPi CPU'sunu rahatlatır)
 DASHBOARD_STREAM_FPS: int = 15      # Canlı yayın saniyedeki kare hızı (5'ten 15'e çıkarıldı)
 DASHBOARD_JPEG_QUALITY: int = 70    # Hızlı aktarım ve düşük gecikme için optimize JPEG kalitesi
